@@ -19,7 +19,9 @@ float mirrorCoord(float t, float m) {
   return v <= m ? v : p - v;
 }
 
-float fieldAt(vec2 world) {
+// The ground per field texel, everything a height needs in one read: x the
+// field (0..1), y the detail mask, z how far a river lowers it (metres).
+vec3 groundAt(vec2 world) {
   float longEdge = max(uFieldSize.x, uFieldSize.y) - 1.0;
   float scale = longEdge / max(uFieldExtent, 1e-6);
   float u = world.x * scale + (uFieldSize.x - 1.0) * 0.5;
@@ -30,10 +32,10 @@ float fieldAt(vec2 world) {
   ivec2 p0 = ivec2(floor(u), floor(v));
   ivec2 p1 = min(p0 + 1, ivec2(uFieldSize) - 1);
   vec2 f = vec2(u, v) - vec2(p0);
-  float a = texelFetch(uField, ivec2(p0.x, p0.y), 0).r;
-  float b = texelFetch(uField, ivec2(p1.x, p0.y), 0).r;
-  float c = texelFetch(uField, ivec2(p0.x, p1.y), 0).r;
-  float d = texelFetch(uField, ivec2(p1.x, p1.y), 0).r;
+  vec3 a = texelFetch(uField, ivec2(p0.x, p0.y), 0).rgb;
+  vec3 b = texelFetch(uField, ivec2(p1.x, p0.y), 0).rgb;
+  vec3 c = texelFetch(uField, ivec2(p0.x, p1.y), 0).rgb;
+  vec3 d = texelFetch(uField, ivec2(p1.x, p1.y), 0).rgb;
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
@@ -57,19 +59,6 @@ float dValue(vec2 q) {
   float d = dHash(c + ivec2(0, 1)), e = dHash(c + ivec2(1, 1));
   return mix(mix(a, b, s.x), mix(d, e, s.x), s.y);
 }
-float maskAt(vec2 world) {
-  if (uHasOpen < 0.5) return 1.0;
-  float longEdge = max(uFieldSize.x, uFieldSize.y) - 1.0;
-  float scale = longEdge / max(uFieldExtent, 1e-6);
-  float u = mirrorCoord(world.x * scale + (uFieldSize.x - 1.0) * 0.5, uFieldSize.x - 1.0);
-  float v = mirrorCoord((uFieldSize.y - 1.0) * 0.5 - world.y * scale, uFieldSize.y - 1.0);
-  ivec2 p0 = ivec2(floor(u), floor(v));
-  ivec2 p1 = min(p0 + 1, ivec2(uFieldSize) - 1);
-  vec2 f = vec2(u, v) - vec2(p0);
-  float a = texelFetch(uOpen, p0, 0).g, b = texelFetch(uOpen, ivec2(p1.x, p0.y), 0).g;
-  float c = texelFetch(uOpen, ivec2(p0.x, p1.y), 0).g, d = texelFetch(uOpen, p1, 0).g;
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
 // The height of the channel this point drains to (openness texture, b:
 // the filled field minus HAND, Renno et al. 2008, along the rule's D8
 // receivers), in world units; -1e9 without a field.
@@ -86,12 +75,12 @@ float drainBaseAt(vec2 world) {
   float c = texelFetch(uOpen, ivec2(p0.x, p1.y), 0).b, d = texelFetch(uOpen, p1, 0).b;
   return uRelief * (mix(mix(a, b, f.x), mix(c, d, f.x), f.y) - 0.5) * 2.0;
 }
-float detailAt(vec2 p) {
+float detailAt(vec2 p, float mask) {
   if (uDetail <= 0.0) return 0.0;
   vec2 q = p * uDetailFreq;
   float r1 = 1.0 - abs(2.0 * dValue(q) - 1.0);
   float r2 = 1.0 - abs(2.0 * dValue(q * 2.03 + vec2(17.3, 5.1)) - 1.0);
-  return uDetail * maskAt(p) * ((r1 * r1 + 0.5 * r2 * r2) / 1.5 - 0.5);
+  return uDetail * mask * ((r1 * r1 + 0.5 * r2 * r2) / 1.5 - 0.5);
 }
 // The river (riverChannel in landform.js), per field texel: r how far its
 // channel lowers the ground, g the water level (NO_WATER outside it), both
@@ -114,15 +103,17 @@ vec4 riverAt(vec2 world) {
 // Relief from the field or the river's channel: either bends the ground.
 bool bent() { return uRelief > 0.0 || uHasRiver > 0.5; }
 float terrainHeight(vec2 p) {
-  float carve = uHasRiver > 0.5 ? riverAt(p).r : 0.0;
-  if (uRelief <= 0.0) return carve;
   if (uHasField > 0.5) {
+    vec3 s = groundAt(p);
+    float carve = uHasRiver > 0.5 ? s.z : 0.0;
+    if (uRelief <= 0.0) return carve;
     // Centred on zero: relief raises and lowers about the middle.
-    return uRelief * (fieldAt(p) - 0.5) * 2.0 + detailAt(p) + carve;
+    return uRelief * (s.x - 0.5) * 2.0 + detailAt(p, s.y) + carve;
   }
+  if (uRelief <= 0.0) return 0.0;
   float f = 1.0 / max(uWave, 0.01);
   return uRelief * (sin(f * p.x) * cos(f * p.y)
-    + 0.5 * sin(2.3 * f * p.x + 1.7) * cos(1.9 * f * p.y + 0.4)) + detailAt(p);
+    + 0.5 * sin(2.3 * f * p.x + 1.7) * cos(1.9 * f * p.y + 0.4)) + detailAt(p, 1.0);
 }
 `;
 
@@ -170,31 +161,41 @@ float wNoise(vec2 p) {
 vec3 keepContrast(vec3 m, vec3 mean, float a) {
   return mean + (m - mean) * inversesqrt(a * a + (1.0 - a) * (1.0 - a));
 }
-// The tile at uv, laid with an offset that changes over a few tiles. lo:
-// the same at the coarse level RIPPLE_LOD up, so tile - lo is its ripples.
-vec3 waterTile(sampler2D t, vec2 uv, vec3 mean, float lod, out vec3 lo) {
-  float k = wNoise(uv * 0.4) * 8.0;
-  float i = floor(k), f = smoothstep(0.25, 0.75, k - i);
-  vec2 oa = vec2(wHash(i), wHash(i + 31.0)), ob = vec2(wHash(i + 1.0), wHash(i + 32.0));
-  vec3 a = textureLod(t, uv + oa, lod).rgb, b = textureLod(t, uv + ob, lod).rgb;
-  lo = keepContrast(mix(textureLod(t, uv + oa, lod + RIPPLE_LOD).rgb,
-                        textureLod(t, uv + ob, lod + RIPPLE_LOD).rgb, f), mean, f);
-  return keepContrast(mix(a, b, f), mean, f);
+// The tile at uv, laid with an offset that changes over a few tiles: the
+// two offsets that count there and the second one's share. Over half the
+// area that share is 0 or 1 and one copy is all there is to read.
+vec4 waterOffsets(vec2 uv, out float f) {
+  float k = wNoise(uv * 0.4) * 8.0, i = floor(k);
+  f = smoothstep(0.25, 0.75, k - i);
+  return vec4(wHash(i), wHash(i + 31.0), wHash(i + 1.0), wHash(i + 32.0));
+}
+vec3 waterTile(sampler2D t, vec2 uv, vec3 mean, float lod) {
+  float f;
+  vec4 o = waterOffsets(uv, f);
+  if (f <= 0.0) return textureLod(t, uv + o.xy, lod).rgb;
+  if (f >= 1.0) return textureLod(t, uv + o.zw, lod).rgb;
+  return keepContrast(mix(textureLod(t, uv + o.xy, lod).rgb, textureLod(t, uv + o.zw, lod).rgb, f), mean, f);
+}
+// Its ripples alone: the tile less itself at the coarse level RIPPLE_LOD up.
+vec3 waterRipple(sampler2D t, vec2 uv, float lod) {
+  float f;
+  vec4 o = waterOffsets(uv, f);
+  vec3 a = vec3(0.0), b = vec3(0.0);
+  if (f < 1.0) a = textureLod(t, uv + o.xy, lod).rgb - textureLod(t, uv + o.xy, lod + RIPPLE_LOD).rgb;
+  if (f > 0.0) b = textureLod(t, uv + o.zw, lod).rgb - textureLod(t, uv + o.zw, lod + RIPPLE_LOD).rgb;
+  return mix(a, b, f) * inversesqrt(f * f + (1.0 - f) * (1.0 - f));
 }
 // Still, the photo as it is. Flowing, its broad pattern (the coarse level:
 // silt, depth, light) stays where it lies and only its ripples (the rest)
 // move with the current, as a river's surface does over a fixed bed.
 vec3 waterSurface(sampler2D t, float metres, vec3 mean, vec2 xy, vec2 flow, float lod) {
   vec2 uv = xy / metres;
-  vec3 lo, la, lb;
-  vec3 still = waterTile(t, uv, mean, lod, lo);
-  if (uFlow <= 0.0 || dot(flow, flow) <= 0.0) return still;
+  if (uFlow <= 0.0 || dot(flow, flow) <= 0.0) return waterTile(t, uv, mean, lod);
   vec2 d = flow * uFlow * WATER_CYCLE / metres;
   float p0 = fract(uTime / WATER_CYCLE), p1 = fract(p0 + 0.5);
-  vec3 a = waterTile(t, uv - d * p0, mean, lod, la) - la;
-  vec3 b = waterTile(t, uv - d * p1 + 0.5, mean, lod, lb) - lb;
+  vec3 a = waterRipple(t, uv - d * p0, lod), b = waterRipple(t, uv - d * p1 + 0.5, lod);
   float w = abs(1.0 - 2.0 * p0);           // b's weight: all of it while a jumps
-  return lo + mix(a, b, w) * inversesqrt(w * w + (1.0 - w) * (1.0 - w));
+  return waterTile(t, uv, mean, lod + RIPPLE_LOD) + mix(a, b, w) * inversesqrt(w * w + (1.0 - w) * (1.0 - w));
 }
 // How much of the bed the water hides at this depth: 1 - T, from nothing
 // at the waterline itself (the first millimetres, not a step).
@@ -205,21 +206,18 @@ float waterCover(float depth) {
 }
 // The water's own colour: the shallow tile, giving way to the deep one by
 // deep, smoothstep(DEEP_FROM, DEEP_TO, depth).
-vec3 waterColour(vec2 xy, vec2 flow, float lod, float deep) {
-  vec3 w = waterSurface(uWaterTex, uWaterMetres, uWaterMean, xy, flow, lod);
-  if (deep > 0.0) {
-    float lodD = lod + log2(max(uWaterMetres, 1e-3) / max(uDeepMetres, 1e-3));
-    w = mix(w, waterSurface(uWaterDeep, uDeepMetres, uDeepMean, xy, flow, max(lodD, 0.0)), deep);
-  }
-  // Slow variation over a few metres (silt, light), +-WATER_VARY in
-  // brightness, so one stretch of river is not the next one's copy.
-  float v = 0.6 * wNoise(xy / 3.1 + 7.3) + 0.4 * wNoise(xy / 1.3 + 2.1);
-  return w * (1.0 + WATER_VARY * (2.0 * v - 1.0));
+vec3 waterShallow(vec2 xy, vec2 flow, float lod) {
+  return waterSurface(uWaterTex, uWaterMetres, uWaterMean, xy, flow, lod);
 }
-vec3 waterShade(vec3 bed, vec2 xy, float depth, float lod, vec2 flow) {
-  float m = waterCover(depth);
-  if (m <= 0.0) return bed;
-  return mix(bed, waterColour(xy, flow, lod, smoothstep(DEEP_FROM, DEEP_TO, depth)), m);
+vec3 waterDeep(vec2 xy, vec2 flow, float lod) {
+  float lodD = lod + log2(max(uWaterMetres, 1e-3) / max(uDeepMetres, 1e-3));
+  return waterSurface(uWaterDeep, uDeepMetres, uDeepMean, xy, flow, max(lodD, 0.0));
+}
+// Slow variation over a few metres (silt, light), +-WATER_VARY in
+// brightness, so one stretch of river is not the next one's copy.
+float waterVary(vec2 xy) {
+  float v = 0.6 * wNoise(xy / 3.1 + 7.3) + 0.4 * wNoise(xy / 1.3 + 2.1);
+  return 1.0 + WATER_VARY * (2.0 * v - 1.0);
 }
 `;
 
@@ -229,6 +227,23 @@ const WATER_FRAG_GLSL = `
 float waterLodAt(vec2 xy) {
   vec2 g = xy / max(uWaterMetres, 1e-3) * 512.0;
   return clamp(0.5 * log2(max(dot(dFdx(g), dFdx(g)), dot(dFdy(g), dFdy(g)))), 0.0, 9.0);
+}
+// The surface's colour at this pixel. Some twenty splats overlap here and
+// all show the same water, which took half the frame when each worked it
+// out; so it is drawn once per pixel first (SHEET_FRAG) and read. Where the
+// sheet has none (no far mesh, a splat reaching past the waterline) it is
+// worked out as there.
+uniform float uSheet;
+uniform sampler2D uSheetShallow, uSheetDeep;
+vec3 waterSeen(vec2 xy, vec2 flow, float lod, float deep) {
+  if (uSheet > 0.5) {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 s = texelFetch(uSheetShallow, p, 0);
+    if (s.a > 0.5) return mix(s.rgb, texelFetch(uSheetDeep, p, 0).rgb, deep);
+  }
+  vec3 w = deep < 1.0 ? waterShallow(xy, flow, lod) : vec3(0.0);
+  if (deep > 0.0) w = mix(w, waterDeep(xy, flow, lod), deep);
+  return w * waterVary(xy);
 }
 `;
 
@@ -381,7 +396,7 @@ uniform float uNear;
 ${ATMOS_GLSL}
 out vec3 vHaze;                // the haze colour along this splat's ray
 
-in vec2 aCorner;              // quad corner, -2..2
+in vec2 aCorner;              // corner of a quad (-2..2) or of a triangle round its circle
 // Splat index from the sorted order buffer; the top 3 bits are the cell's
 // slot in a merged group.
 in uint aIndex;
@@ -545,6 +560,31 @@ void main() {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
     return;
   }
+  // Turned with the grid: where it stands from the cell's middle.
+  vec3 local = vec3(uGridRot.x * a.x - uGridRot.y * a.y,
+                    uGridRot.y * a.x + uGridRot.x * a.y,
+                    a.z);
+  vec4 b = fetch(sid, 1);     // scale.xyz
+  // Out of sight: a sphere round the splat against the view's planes, before
+  // the slope, the blend and the covariance are worked out. Its radius is the
+  // quad's 4 sigma on ground three times stretched by its slope, its height
+  // off the ground, the lift onto the water and three pixels.
+  float ground = 0.0;
+  if (uSubdiv <= 0) {
+    vec2 foot = cellXY + local.xy;
+    ground = terrainHeight(foot);
+    vec3 at = uView * (vec3(foot, ground + a.z) - uEye);
+    float reach = 12.0 * max(max(b.x, b.y), b.z) * uGain + 2.0 * abs(a.z)
+                + (uWater > 0.5 ? 1.0 : 0.0) + (uRise.w > 0.0 ? uRiseDrop : 0.0)
+                + 3.0 * max(at.z, 0.0) / uFocal.x;
+    vec2 open = 0.5 * uViewport / uFocal;
+    if (at.z + reach < uNear
+        || abs(at.x) - open.x * at.z > reach * sqrt(1.0 + open.x * open.x)
+        || abs(at.y) - open.y * at.z > reach * sqrt(1.0 + open.y * open.y)) {
+      gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+      return;
+    }
+  }
   if (uMix >= 0.0) {
     vec2 t = clamp(a.xy / max(uTileSize, 1e-6) + 0.5, 0.0, 1.0);
     float w = mix(mix(uMixCorners.x, uMixCorners.y, t.x),
@@ -592,17 +632,12 @@ void main() {
       return;
     }
   }
-  vec4 b = fetch(sid, 1);     // scale.xyz
   vec4 q = fetch(sid, 2);     // rotation w,x,y,z
 
   // GSWT Eq. 4-5 warps a whole tile by the frame at its centre, which is
   // wrong towards the edges, so neighbours disagree along their border.
   // uSubdiv gives each sub-cell its own frame (1 = GSWT); 0 anchors every
   // splat at its own position, so the frame is continuous and no seam is left.
-  // Turn the tile with the grid first.
-  vec3 local = vec3(uGridRot.x * a.x - uGridRot.y * a.y,
-                    uGridRot.y * a.x + uGridRot.x * a.y,
-                    a.z);
   mat3 spin = mat3(uGridRot.x, uGridRot.y, 0.0,
                    -uGridRot.y, uGridRot.x, 0.0,
                    0.0, 0.0, 1.0)
@@ -621,7 +656,7 @@ void main() {
 
   vec2 grad = terrainGrad(anchorWorld);
   mat3 warp = terrainFrame(grad);
-  vec3 origin = vec3(anchorWorld, terrainHeight(anchorWorld));
+  vec3 origin = vec3(anchorWorld, uSubdiv <= 0 ? ground : terrainHeight(anchorWorld));
   vec3 world = origin + warp * (local - vec3(anchorLocal, 0.0));
   // Under the river's water a splat is drawn on the water's level, so the
   // bed does not hang below the surface as a wall when seen low; its colour
@@ -817,7 +852,7 @@ void main() {
   if (alpha < 0.004) discard;
   vec3 rgb = vColour.rgb;
   if (vWater2.w > 0.5 && vWater.z > 0.0) {
-    vec3 w = waterColour(vWater.xy, vWater2.xy, waterLodAt(vWater.xy), vWater.w);
+    vec3 w = waterSeen(vWater.xy, vWater2.xy, waterLodAt(vWater.xy), vWater.w);
     w = clamp(w * uExposure, 0.0, 1.0);
     w = clamp(mix(vec3(dot(w, vec3(0.299, 0.587, 0.114))), w, uSaturation), 0.0, 1.0);
     w = mix(mix(w, vHaze, vWater2.z), uTint, uTintAmount);
@@ -847,7 +882,7 @@ uniform float uHasField;
 uniform sampler2D uField;
 uniform vec2 uFieldSize;
 uniform float uFieldExtent;
-in vec2 aXY;
+layout(location = 0) in vec2 aXY;
 out vec2 vXY;
 out float vDepth;
 out float vOpen;
@@ -929,6 +964,79 @@ void main() {
                      -2.0 * uFocal.y * cam.y / uViewport.y,
                      (f + n) / (f - n) * cam.z - 2.0 * f * n / (f - n),
                      cam.z);
+}
+`;
+
+// The water's surface, once per pixel (waterSeen reads it): the far mesh
+// lifted to the river's level, its shallow and its deep colour side by side,
+// since how deep it is differs from splat to splat.
+export const SHEET_VERT = `#version 300 es
+precision highp float;
+uniform mat3 uView;
+uniform vec3 uEye;
+uniform vec2 uFocal;
+uniform vec2 uViewport;
+uniform float uRelief;
+uniform float uWave;
+uniform float uHasField;
+uniform sampler2D uField;
+uniform vec2 uFieldSize;
+uniform float uFieldExtent;
+uniform sampler2D uOpen;
+uniform float uHasOpen;
+layout(location = 0) in vec2 aXY;
+out vec2 vXY;
+${TERRAIN_GLSL}
+void main() {
+  vec3 world = vec3(aXY, terrainHeight(aXY));
+  world.z = max(world.z, riverAt(aXY).g);
+  vec3 cam = uView * (world - uEye);
+  vXY = aXY;
+  const float n = 0.05, f = 50000.0;
+  gl_Position = vec4(2.0 * uFocal.x * cam.x / uViewport.x,
+                     -2.0 * uFocal.y * cam.y / uViewport.y,
+                     (f + n) / (f - n) * cam.z - 2.0 * f * n / (f - n),
+                     cam.z);
+}
+`;
+
+export const SHEET_FRAG = `#version 300 es
+precision highp float;
+uniform mat3 uView;
+uniform vec3 uEye;
+uniform vec2 uFocal;
+uniform vec2 uViewport;
+uniform float uRelief;
+uniform float uWave;
+uniform float uHasField;
+uniform sampler2D uField;
+uniform vec2 uFieldSize;
+uniform float uFieldExtent;
+uniform sampler2D uOpen;
+uniform float uHasOpen;
+in vec2 vXY;
+layout(location = 0) out vec4 oShallow;
+layout(location = 1) out vec4 oDeep;
+${TERRAIN_GLSL}
+${WATER_GLSL}
+${WATER_FRAG_GLSL}
+void main() {
+  // The mesh is coarser than the river: from its point, twice to where this
+  // pixel's ray meets the level there.
+  vec2 px = vec2(gl_FragCoord.x - 0.5 * uViewport.x, 0.5 * uViewport.y - gl_FragCoord.y);
+  vec3 ray = transpose(uView) * vec3(px / uFocal, 1.0);
+  float lod = waterLodAt(vXY);
+  vec2 xy = vXY;
+  vec4 river = vec4(0.0);
+  for (int k = 0; k < 2; k++) {
+    river = riverAt(xy);
+    if (river.g < -100.0 || ray.z > -1e-4) discard;       // no river here
+    xy = uEye.xy + ray.xy * (river.g - uEye.z) / ray.z;
+  }
+  vec2 flow = uFlow > 0.0 ? river.ba : vec2(0.0);
+  float v = waterVary(xy);
+  oShallow = vec4(waterShallow(xy, flow, lod) * v, 1.0);
+  oDeep = vec4(waterDeep(xy, flow, lod) * v, 1.0);
 }
 `;
 
@@ -1214,7 +1322,8 @@ void main() {
   rgb *= mix(1.0, 0.45 + 0.55 * vOpen, uShade);
   // Slopes of the distant land see less sky, as hollows do (overcast light).
   if (beyond) rgb *= 0.5 + 0.5 * vUp * vUp;
-  if (uWater > 0.5) rgb = waterShade(rgb, vXY, vWater, waterLodAt(vXY), vFlow);
+  float cover = uWater > 0.5 ? waterCover(vWater) : 0.0, lodW = waterLodAt(vXY);
+  if (cover > 0.0) rgb = mix(rgb, waterSeen(vXY, vFlow, lodW, smoothstep(DEEP_FROM, DEEP_TO, vWater)), cover);
   rgb = clamp(rgb * uExposure, 0.0, 1.0);
   float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
   rgb = clamp(mix(vec3(lum), rgb, uSaturation), 0.0, 1.0);

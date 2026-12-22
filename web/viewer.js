@@ -10,7 +10,8 @@ import { openDrop, describe } from './tileset.js';
 import { Capture } from './capture.js';
 import { generatedField, listCached, loadHeightField, openness, roughnessMask } from './heightfield.js';
 import { Benchmark, report } from './benchmark.js';
-import { classify, sampleGrid, wanderField, riverChannel, drainBase, NO_WATER, RIVER } from './landform.js';
+import { Quality } from './quality.js';
+import { classify, sampleGrid, wanderField, riverChannel, shoreLevel, drainBase, NO_WATER, RIVER } from './landform.js';
 import { GROUPS as TERRAIN_GROUPS } from './terrain.js';
 import { starterTileset } from './starter.js';
 import { decalVariants, placeDecals } from './decals.js';
@@ -19,12 +20,13 @@ import { groundLevel, pickCentre, pickTurn, poolsByClass, turnCosSin, cellHash,
          gradedPool } from './frames.js';
 import { initUI, store, loadProgress, loadDone, loadFailed, updateCard, setChapters,
          endChapters, takeView } from './ui.js';
-import { SPLAT_VERT, SPLAT_FRAG, FAR_VERT, FAR_FRAG, LINE_VERT, LINE_FRAG,
+import { SPLAT_VERT, SPLAT_FRAG, FAR_VERT, FAR_FRAG, SHEET_VERT, SHEET_FRAG, LINE_VERT, LINE_FRAG,
          SKY_VERT, SKY_FRAG } from './shaders.js';
 import { glTools } from './gl.js';
 import { unpack, meanClassColours } from './splat.js';
 import { Orbit } from './camera.js';
 import { createFilm } from './film.js';
+import { barFalloff } from './film-marks.js';
 
 const BUILD = 'bozkir viewer 1.0';
 console.log('%c' + BUILD, 'color:#c8a05a');
@@ -169,10 +171,11 @@ const splatTex = [null, null];
 
 // ================================================================= setup
 
-let splatProg, lineProg, skyProg, farProg;
+let splatProg, lineProg, skyProg, farProg, sheetProg;
 try {
   splatProg = program(SPLAT_VERT, SPLAT_FRAG);
   farProg = program(FAR_VERT, FAR_FRAG);
+  sheetProg = program(SHEET_VERT, SHEET_FRAG);
   lineProg = program(LINE_VERT, LINE_FRAG);
   skyProg = program(SKY_VERT, SKY_FRAG);
 } catch (e) { fail(e); }
@@ -190,7 +193,8 @@ const splatU = uniforms(splatProg,
    'slotTurn', 'slotRole', 'slotZ0', 'slotTone', 'ring', 'prom',
    'slotDrift', 'drift', 'water', 'waterTex', 'waterMetres', 'waterMean', 'flow', 'time',
    'waterDeep', 'deepMetres', 'deepMean', 'layers', 'river', 'hasRiver',
-   'rise', 'riseDrop', 'riseSquare', 'sun', 'sunRGB', 'mist', 'marine', 'grade']);
+   'rise', 'riseDrop', 'riseSquare', 'sun', 'sunRGB', 'mist', 'marine', 'grade',
+   'sheet', 'sheetShallow', 'sheetDeep']);
 const farU = uniforms(farProg,
   ['view', 'eye', 'focal', 'viewport', 'relief', 'wave', 'hasField', 'field',
    'fieldSize', 'fieldExtent', 'atlas', 'cells', 'atlasGrid', 'tileSize',
@@ -200,7 +204,13 @@ const farU = uniforms(farProg,
    'spots', 'mixWarp', 'centres', 'centreTone', 'hasCentres', 'ringFar',
    'water', 'waterTex', 'waterMetres', 'waterMean', 'flow', 'time',
    'waterDeep', 'deepMetres', 'deepMean', 'layers', 'river', 'hasRiver', 'rise',
-   'sun', 'sunRGB', 'mist', 'marine', 'grade', 'horizon', 'riseSquare']);
+   'sun', 'sunRGB', 'mist', 'marine', 'grade', 'horizon', 'riseSquare',
+   'sheet', 'sheetShallow', 'sheetDeep']);
+const sheetU = uniforms(sheetProg,
+  ['view', 'eye', 'focal', 'viewport', 'relief', 'wave', 'hasField', 'field',
+   'fieldSize', 'fieldExtent', 'open', 'hasOpen', 'detail', 'detailFreq',
+   'water', 'waterTex', 'waterMetres', 'waterMean', 'flow', 'time',
+   'waterDeep', 'deepMetres', 'deepMean', 'layers', 'river', 'hasRiver']);
 // The demo's growing world (film.js): centre x, y, radius, band in world
 // units; band 0 is off. riseDrop is the height a cell falls from.
 let riseCircle = new Float32Array(4), riseDrop = 0, riseSquare = false;
@@ -239,7 +249,8 @@ const cacheIndexBuf = gl.createBuffer();
 gl.bindVertexArray(splatVAO);
 gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
 gl.bufferData(gl.ARRAY_BUFFER,
-  new Float32Array([-2, -2, 2, -2, -2, 2, 2, 2]), gl.STATIC_DRAW);
+  new Float32Array([-2, -2, 2, -2, -2, 2, 2, 2,
+                    0, 4, -2 * Math.sqrt(3), -2, 2 * Math.sqrt(3), -2]), gl.STATIC_DRAW);
 const aCorner = gl.getAttribLocation(splatProg, 'aCorner');
 gl.enableVertexAttribArray(aCorner);
 gl.vertexAttribPointer(aCorner, 2, gl.FLOAT, false, 0, 0);
@@ -355,8 +366,8 @@ function buildRiver() {
   const key = [n, field.extent, amplitude(), riverWidth].join();
   if (key === riverKey && riverOf === field && field.carve) return;
   riverKey = key; riverOf = field;
-  const r = riverChannel(field.z, n, { cellM: field.extent / (n - 1), metresPerZ: 2 * amplitude(),
-                                       width: riverWidth });
+  const metres = { cellM: field.extent / (n - 1), metresPerZ: 2 * amplitude() };
+  const r = riverChannel(field.z, n, { ...metres, width: riverWidth });
   const carve = new Float32Array(n * n);
   let any = false;
   for (let c = 0; c < n * n; c++) {
@@ -368,6 +379,8 @@ function buildRiver() {
   field.level = new Float32Array(n * n);
   for (let c = 0; c < n * n; c++) field.level[c] = r[4 * c + 1];
   field.barZone = barZone(r, carve, n, field.extent / (n - 1));
+  // Drawn only: the bars and the camera keep the river's own level.
+  shoreLevel(r, field.z, n, metres);
   if (!riverTex) riverTex = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0 + RIVER_UNIT);
   gl.bindTexture(gl.TEXTURE_2D, riverTex);
@@ -377,6 +390,7 @@ function buildRiver() {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, n, n, 0, gl.RGBA, gl.FLOAT, r);
+  uploadGround();
 }
 /** Where the river leaves gravel, 0..1 per field cell (over 0.5: bar).
  *  A bar is low beside the channel: within about a channel depth above the
@@ -413,13 +427,14 @@ function barZone(r, carve, n, cellM) {
       if (i > 0) take(c, c + n - 1, D2);
     }
   }
-  const depth = Math.min(riverWidth / RIVER.width_depth, RIVER.max_depth);
-  const hB = Math.max(0.1, RIVER.bar_height * depth), reach = RIVER.bar_reach * riverWidth;
+  const { depth: hB, reach } = barFalloff(riverWidth);
+  if (wantFilm) field.barParts = { above: new Float32Array(n * n), away: new Float32Array(n * n) };
   const out = new Float32Array(n * n);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const c = j * n + i;
     if (d[c] >= INF) continue;
     const above = Math.max(0, ground(c) - lev[c]);
+    if (wantFilm) { field.barParts.above[c] = above; field.barParts.away[c] = d[c]; }
     const vary = 0.6 + 0.8 * dValue(i * cellM / (1.5 * riverWidth) + 3.1, j * cellM / (1.5 * riverWidth) + 7.7);
     out[c] = Math.min(1, Math.exp(-above / hB) * Math.exp(-d[c] / reach) * vary);
   }
@@ -434,6 +449,11 @@ function setWater(u) {
   gl.uniform1f(u.water, on ? 1.0 : 0.0);
   gl.uniform1i(u.waterTex, WATER_UNIT);
   gl.uniform1i(u.waterDeep, WATER_DEEP_UNIT);
+  if (u.sheet) {
+    gl.uniform1f(u.sheet, sheetOn ? 1.0 : 0.0);
+    gl.uniform1i(u.sheetShallow, SHEET_UNIT);
+    gl.uniform1i(u.sheetDeep, SHEET_UNIT + 1);
+  }
   gl.uniform1f(u.flow, on && flowing() ? FLOW_SPEED : 0.0);
   // The demo's frame-by-frame render gives the water its own clock.
   const now = flowClock != null ? flowClock : performance.now() * TIME_SCALE / 1000;
@@ -448,6 +468,66 @@ function setWater(u) {
   // The photos measure the bed's share against distance from the waterline;
   // on this channel that distance is depth / EDGE_SLOPE.
   gl.uniform2f(u.layers, layers.t0, layers.length_m * EDGE_SLOPE);
+}
+// The water's surface drawn once per pixel before the splats that show it
+// (SHEET_FRAG): two colour buffers the size of the canvas, and a depth.
+const SHEET_UNIT = 13;
+let sheet = null, sheetOn = false;
+function drawSheet(viewMat, eye, fy) {
+  sheetOn = !!(waterOn && waterTex && riverOn() && field.riverAny && farOn && farCount);
+  if (!sheetOn) return;
+  const w = canvas.width, h = canvas.height;
+  if (!sheet) sheet = { fbo: gl.createFramebuffer(), tex: [gl.createTexture(), gl.createTexture()], depth: gl.createRenderbuffer(), w: 0, h: 0 };
+  sheet.tex.forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + SHEET_UNIT + i); gl.bindTexture(gl.TEXTURE_2D, null); });
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.fbo);
+  if (sheet.w !== w || sheet.h !== h) {
+    sheet.w = w; sheet.h = h;
+    sheet.tex.forEach((t, i) => {
+      gl.activeTexture(gl.TEXTURE0 + SHEET_UNIT + i);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t, 0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    });
+    gl.bindRenderbuffer(gl.RENDERBUFFER, sheet.depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, sheet.depth);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  }
+  gl.disable(gl.BLEND);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LESS);
+  gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+  gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  const U = sheetU;
+  gl.useProgram(sheetProg);
+  gl.bindVertexArray(farVAO);
+  gl.uniformMatrix3fv(U.view, false, viewMat);
+  gl.uniform3fv(U.eye, eye);
+  gl.uniform2f(U.focal, fy, fy);
+  gl.uniform2f(U.viewport, w, h);
+  gl.uniform1f(U.relief, amplitude());
+  gl.uniform1f(U.wave, Math.max(reliefScale * (tileSize || 1), 0.01));
+  gl.uniform1i(U.field, 3);
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D, fieldTex);
+  gl.uniform1f(U.hasField, 1.0);
+  gl.uniform2f(U.fieldSize, field.w, field.h);
+  gl.uniform1f(U.fieldExtent, field.extent);
+  gl.uniform1i(U.open, 4);
+  gl.uniform1f(U.hasOpen, 0.0);
+  gl.uniform1f(U.detail, amplitude() > 0 ? detailAmp() : 0);
+  gl.uniform1f(U.detailFreq, detailFreq());
+  setWater(U);
+  gl.drawElements(gl.TRIANGLES, farCount, gl.UNSIGNED_INT, 0);
+  gl.bindVertexArray(null);
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  sheet.tex.forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + SHEET_UNIT + i); gl.bindTexture(gl.TEXTURE_2D, t); });
 }
 let riverRule = false;     // rule.json's river classes (HAND, channels); a tileset can ask for it
 let barClass = null;       // the tile class a river's bars are made of (manifest bar)
@@ -707,12 +787,8 @@ let autoQuality = true;
 let lodBaseUser = 8;            // what the slider says
 let lodBaseKept = null;         // the slider's value while a tileset's lod_base stands in
 // Phones start lower; auto quality raises it if there is room.
-let renderScale = matchMedia('(pointer: coarse)').matches ? 0.6 : 1;
-let frameMs = 16;               // smoothed frame time
-let overRun = 0, qualityTick = 0, lastNote = '', lastNoteAt = 0;
-const BUDGET_MS = 33.3;
-const SCALE_MIN = 0.5;
-const QUALITY_MIN_BASE = 3;
+const quality = new Quality(matchMedia('(pointer: coarse)').matches ? 0.6 : 1);
+let lastNote = '', lastNoteAt = 0;
 
 /** The note over the canvas, hidden after `ms` (0: until hidden or
  *  replaced). A newer note cancels the older one's timer. */
@@ -739,78 +815,23 @@ function qualityNote(text) {
   showBusy(text, 2000);
 }
 
-// Two levers on two time scales. Resolution answers within 250 ms. A LOD
-// step re-sorts cells and is a spike itself; moving it back at the first
-// quiet moment made the two chase each other (20 and 45 fps in turn). So
-// LOD moves only on sustained need, restores with a wide margin, and holds
-// still while a change settles.
-let lodHold = 0, slowFor = 0, quickFor = 0;
-
+/** Auto quality (quality.js) for one frame of `dt` ms. */
 function tuneQuality(dt) {
   if (!autoQuality || !splatCount || !(dt > 0) || dt > 500) return;
   // Benchmark and capture sweeps are measurements: full resolution and the
   // user's LOD distance, or the numbers are skewed.
   if (bench.active || capture.active) {
-    if (renderScale !== 1 || lodBase !== lodBaseUser) {
-      renderScale = 1;
-      lodBase = lodBaseUser;
-      if (ui.lodbasen) ui.lodbasen.textContent = `${lodBase} tiles`;
-    }
+    if (quality.scale !== 1 || lodBase !== lodBaseUser) { quality.reset(); lodBase = lodBaseUser; showLodBase(); }
     return;
   }
-  if (lodHold > 0) {             // settling after a detail change
-    lodHold -= dt;
-    overRun = 0;
-    return;
-  }
-  frameMs += (dt - frameMs) * 0.1;
-  overRun = dt > BUDGET_MS * 1.5 ? overRun + 1 : 0;
-
-  // Panic: five frames in a row far over budget.
-  if (overRun >= 5 && renderScale > SCALE_MIN) {
-    renderScale = Math.max(SCALE_MIN, renderScale * 0.8);
-    overRun = 0;
-    qualityTick = 0;
-    qualityNote(`resolution ${Math.round(renderScale * 100)}% to keep up`);
-    return;
-  }
-  qualityTick += dt;
-  slowFor = frameMs > BUDGET_MS * 1.05 ? slowFor + dt : 0;
-  quickFor = frameMs < BUDGET_MS * 0.6 ? quickFor + dt : 0;
-  if (qualityTick < 250) return;
-  qualityTick = 0;
-
-  // Pixel cost goes with scale squared: the scale that lands at 90% of budget.
-  const fit = Math.max(SCALE_MIN, Math.min(1,
-    renderScale * Math.sqrt((BUDGET_MS * 0.9) / Math.max(frameMs, 1))));
-  let detail = 0;
-  if (frameMs > BUDGET_MS * 1.05) {
-    if (renderScale > SCALE_MIN + 1e-3) {
-      renderScale = Math.max(SCALE_MIN, renderScale + 0.8 * (fit - renderScale));
-      qualityNote(`resolution ${Math.round(renderScale * 100)}% to keep up`);
-    } else if (slowFor > 1500 && lodBase > QUALITY_MIN_BASE) {
-      detail = -1;
-    }
-  } else if (frameMs < BUDGET_MS * 0.85) {
-    if (renderScale < 1) {
-      renderScale = Math.min(1, renderScale + Math.max(0.02, 0.5 * (fit - renderScale)));
-      qualityNote(renderScale >= 1 ? 'full resolution'
-        : `resolution back to ${Math.round(renderScale * 100)}%`);
-    } else if (quickFor > 4000 && lodBase < lodBaseUser) {
-      detail = 1;
-    }
-  }
-  if (detail) {
-    lodBase = Math.max(Math.min(QUALITY_MIN_BASE, lodBaseUser), Math.min(lodBaseUser, lodBase + detail));
-    lodHold = 3000;
-    slowFor = quickFor = 0;
-    qualityNote(detail < 0 ? `detail from ${lodBase} tiles to keep up`
-                           : `detail restored to ${lodBase} tiles`);
-  }
-  if (ui.lodbasen) {
-    ui.lodbasen.textContent = lodBase === lodBaseUser
-      ? `${lodBase} tiles` : `${lodBase} tiles (auto, set ${lodBaseUser})`;
-  }
+  const { base, note } = quality.step(dt, lodBase, lodBaseUser);
+  if (base !== lodBase) { lodBase = base; showLodBase(); }
+  if (note) qualityNote(note);
+}
+function showLodBase() {
+  if (!ui.lodbasen) return;
+  ui.lodbasen.textContent = lodBase === lodBaseUser
+    ? `${lodBase} tiles` : `${+lodBase.toFixed(1)} tiles (auto, set ${lodBaseUser})`;
 }
 
 /** The height the terrain is actually raised by.
@@ -1208,6 +1229,40 @@ function splitOut(g, alone) {
   return { ...g, groups, groupOf };
 }
 
+/** Whether river water lies in a cell or its overhang. */
+function wetAround(x, y) {
+  if (!field || !field.level || !field.riverAny) return false;
+  for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) {
+    if (field.sampleLevel(x + i * tileSize / 4, y + j * tileSize / 4) > NO_WATER + 0.1) return true;
+  }
+  return false;
+}
+
+/** The cells merging is worked out for: all of a small world, of a large one
+ *  those within `reach` tiles of the eye, where splats are drawn at all (a
+ *  look at each of 65,536 cells took 0.3 s a frame). The same list until the
+ *  eye has moved some tiles, so groups are not made anew by its edge. */
+let mergePool = null;
+function cellsToMerge(eye, reach) {
+  const n = cellsN, STEP = 4, a = gridAngle * Math.PI / 180, r = Math.ceil(reach) + STEP;
+  const near = (v) => Math.round((v / tileSize + (n - 1) / 2) / STEP) * STEP;
+  const all = !(2 * r < n);
+  const ci = all ? 0 : near(Math.cos(a) * eye[0] + Math.sin(a) * eye[1]);
+  const cj = all ? 0 : near(-Math.sin(a) * eye[0] + Math.cos(a) * eye[1]);
+  if (mergePool && mergePool.of === cells && mergePool.ci === ci && mergePool.cj === cj && mergePool.r === (all ? 0 : r)) return mergePool;
+  let list = cells;
+  if (!all) {
+    list = [];
+    for (let j = Math.max(0, cj - r); j <= Math.min(n - 1, cj + r); j++) {
+      for (let i = Math.max(0, ci - r); i <= Math.min(n - 1, ci + r); i++) list.push(cells[j * n + i]);
+    }
+  }
+  const where = new Map();
+  list.forEach((c, w) => where.set(c, w));
+  mergePool = { of: cells, ci, cj, r: all ? 0 : r, list, where };
+  return mergePool;
+}
+
 /** Lay out gridN x gridN cells.
  *
  *  With a Wang set, west is fixed by the left neighbour and south by the one
@@ -1215,7 +1270,7 @@ function splitOut(g, alone) {
  *  backtracking, and the free choices stop the terrain repeating. */
 function buildGrid() {
   cells = [];
-  if (!tileSize) { cells = [{ x: 0, y: 0, z: 0, warp: FLAT, patch: 0 }]; cellsN = 1; return; }
+  if (!tileSize) { cells = [{ x: 0, y: 0, z: 0, warp: FLAT, steep: 0, patch: 0 }]; cellsN = 1; return; }
   usedPatches = Math.max(1, Math.min(usedPatches || patches.length,
                                      patches.length));
   let s = seed;
@@ -1316,8 +1371,10 @@ function buildGrid() {
       const x = Math.cos(a) * lx - Math.sin(a) * ly;
       const y = Math.sin(a) * lx + Math.cos(a) * ly;
       const cellIdx = j * gridN + i;
-      cells.push({ i, j, x, y, z: height(x, y),
-                   warp: tangentFrame(x, y), patch: pick,
+      const warp = tangentFrame(x, y);
+      cells.push({ i, j, x, y, z: height(x, y), warp, patch: pick,
+                   // Its slope, for culling, and whether water reaches into it.
+                   steep: Math.hypot(warp[2] / warp[0], warp[5] / warp[4]), wet: wetAround(x, y),
                    cls: wantClass ? wantClass[cellIdx] : 0,
                    alt: cellAlt ? cellAlt[cellIdx] : null,
                    mix: cellMix ? cellMix[cellIdx] : 1 });
@@ -2032,6 +2089,9 @@ function load(buffer, manifest) {
   // Helper shares: consecutive ranges, split by splat count. Only when the
   // ranges lie end to end from 0 (each share is then one block of the order).
   helperChunks = null;
+  // A sort the helpers still have is for the last scene: its parts will be
+  // turned away by their number, so nothing else would end the wait for it.
+  if (helperPending > 0) sortPending = false;
   helperSeq++; helperPending = 0;
   ringSeq++; ringJob = -1; ringFwd.fill(null); ringParts.fill(0); ringSize = 0;
   liveFwd = null;
@@ -2328,9 +2388,20 @@ function drawSpan(c, range, turnQ, span, forward) {
   }
   if (n <= 0) return 0;
   gl.vertexAttribIPointer(aIndex, 1, gl.UNSIGNED_INT, 0, o.at + 4 * from);
-  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  drawSplats(n, c.wet);
   drawnSplats += n; drawCalls++;
   return n;
+}
+
+/** `n` splats from the bound order. A splat fills the circle its fragments
+ *  keep (radius 2); the triangle round that circle costs three runs of the
+ *  vertex shader, where the frame's time goes, instead of a quad's four. On
+ *  water without its sheet the quad stays: what is worked out per corner then
+ *  (where the eye's ray meets the surface) is not linear, and the shape would
+ *  show in it. */
+function drawSplats(n, wet) {
+  if (wet && waterOn && !sheetOn) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  else gl.drawArraysInstanced(gl.TRIANGLES, 4, 3, n);
 }
 
 /** The turned centres near enough for their order to show (the first two
@@ -2360,7 +2431,7 @@ function turnedNear(b) {
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   // Rendered smaller under auto quality; the browser scales it up.
-  const k = autoQuality ? renderScale : 1;
+  const k = autoQuality ? quality.scale : 1;
   const w = Math.max(1, Math.floor(canvas.clientWidth * dpr * k));
   const h = Math.max(1, Math.floor(canvas.clientHeight * dpr * k));
   if (canvas.width !== w || canvas.height !== h) {
@@ -2493,6 +2564,7 @@ function drawFrame() {
   const S = SKIES[sky] || SKIES.none;
   // Debug views show the data as it is: no glow, mist or grade over them.
   const debugView = showLodColours || showIdentity || showClasses || showTints || showEdges;
+  drawSheet(viewMat, new Float32Array(b.eye), fy);
   gl.clear(gl.COLOR_BUFFER_BIT);
   if (sky !== 'none') {
     gl.useProgram(skyProg);
@@ -2665,7 +2737,8 @@ function drawFrame() {
     const visible = [];
     const half = (tileSize || 1) / 2;
     const tanHalf = Math.tan(cam.fov * Math.PI / 360);
-    const aspect = canvas.width / canvas.height;
+    const tanX = tanHalf * canvas.width / canvas.height;
+    const coneX = Math.hypot(1, tanX), coneY = Math.hypot(1, tanHalf);
     const corners = [[-half, -half], [half, -half], [-half, half], [half, half]];
     // A corner lies at most this much nearer than the centre along the view.
     const cornerReach = half * (Math.abs(b.forward[0]) + Math.abs(b.forward[1]));
@@ -2674,7 +2747,6 @@ function drawFrame() {
       const c = cells[ci];
       const dx = c.x - b.eye[0], dy = c.y - b.eye[1], dz = c.z - b.eye[2];
       const z = dx * b.forward[0] + dy * b.forward[1] + dz * b.forward[2];
-      if (z < -tileSize * 2.0) continue;
       // Not yet reached by the demo's growing world (the shader hides it too).
       if (riseCircle[3] > 0 && riseDist(c.x, c.y) >= riseCircle[2]) continue;
       // Past the far field even at its nearest corner: atlas, as below.
@@ -2682,14 +2754,13 @@ function drawFrame() {
       const dist = Math.hypot(dx, dy, dz);
       const sx = dx * b.right[0] + dy * b.right[1] + dz * b.right[2];
       const sy = dx * b.down[0] + dy * b.down[1] + dz * b.down[2];
-      // Culling by the centre, so the margin covers half a tile, the
-      // overhang and the relief; too tight and a half-visible cell drops
-      // out and its neighbour's overhang fills in (reads as a tile change).
-      // Separate x and y margins, since the frustum is wider than tall.
-      const reach = tileSize * 2.0 + Math.abs(amplitude());
-      const padY = reach + Math.max(z, 0.01) * tanHalf;
-      const padX = reach + Math.max(z, 0.01) * tanHalf * aspect;
-      if (Math.abs(sx) > padX || Math.abs(sy) > padY) continue;
+      // A sphere round the cell against the view's planes: half its diagonal,
+      // the overhang and its rise over its own slope. Too tight and a
+      // half-visible cell drops out and its neighbour's overhang fills in
+      // (reads as a tile change).
+      const reach = tileSize * (1.3 + 0.75 * c.steep) + (riseCircle[3] > 0 ? riseDrop : 0);
+      if (tileSize && (z < -reach || Math.abs(sx) - tanX * z > reach * coneX
+          || Math.abs(sy) - tanHalf * z > reach * coneY)) continue;
 
       // Depth key from the nearest corner, not the centre: cells overlap at
       // their shared edge. Only a tiebreak now (see order.js below).
@@ -2818,16 +2889,15 @@ function drawFrame() {
       // and only stepping across a line makes new ones. Turning used to bring
       // new cells into view every frame, each a new group without a stream.
       const mergeOpts = { threshold: tileSize * mergeThreshold, cap: framed ? MAX_GROUP / 2 : MAX_GROUP };
-      const blendAll = cells.map(blends);
-      const world = splitOut(mergeGroups(cells, b.eye, mergeOpts), blendAll);
-      const where = new Map();
-      cells.forEach((c, w) => where.set(c, w));
+      const { list: pool, where } = cellsToMerge(b.eye, farLive ? farStart / tileSize + 2 : Infinity);
+      const blendAll = pool.map(blends);
+      const world = splitOut(mergeGroups(pool, b.eye, mergeOpts), blendAll);
       const localOf = new Map();                  // world group -> local group
       const localGroups = [], localWorld = [];
       const localOfCell = new Int32Array(vc.length);
       vc.forEach((c, k) => {
-        const wg = world.groupOf[where.get(c)];
-        const many = world.groups[wg].length > 1;
+        const w = where.get(c), wg = w === undefined ? -1 : world.groupOf[w];
+        const many = wg >= 0 && world.groups[wg].length > 1;
         let lg = many ? localOf.get(wg) : undefined;
         if (lg === undefined) {
           lg = localGroups.length;
@@ -2872,7 +2942,7 @@ function drawFrame() {
           return `${c.i}.${c.j}.${c.patch}.${e.role}.${e.turn || 0}.${e.range[0]}.${e.range[1]}`;
         }).join('+');
         groupParts = groups.map((x, gi) => partsOf(merged(gi)
-          ? world.groups[localWorld[gi]].map((w) => cells[w]) : x.map((k) => vc[k])));
+          ? world.groups[localWorld[gi]].map((w) => pool[w]) : x.map((k) => vc[k])));
         mergeStats.groups = multi.length;
         mergeStats.cells = multi.reduce((t, x) => t + x.length, 0);
 
@@ -2903,10 +2973,10 @@ function drawFrame() {
             const a = deg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
             const e2 = [t[0] + ca * rx - sa * ry, t[1] + sa * rx + ca * ry, b.eye[2]];
             const h = [ca * b.forward[0] - sa * b.forward[1], sa * b.forward[0] + ca * b.forward[1], b.forward[2]];
-            const gw = splitOut(mergeGroups(cells, e2, mergeOpts), blendAll);
+            const gw = splitOut(mergeGroups(pool, e2, mergeOpts), blendAll);
             for (const x of gw.groups) {
               if (x.length < 2 || reqParts.length >= 32) continue;
-              const cs = x.map((w) => cells[w]);
+              const cs = x.map((w) => pool[w]);
               if (!cs.some((c) => Math.hypot(c.x - e2[0], c.y - e2[1]) < reach)) continue;
               const parts = partsOf(cs), sig = sigOf(parts);
               const e = bestStream(sig, h);
@@ -2943,10 +3013,10 @@ function drawFrame() {
           }
           for (const [dx, dy] of steps) {
             const e2 = [b.eye[0] + dx * tileSize, b.eye[1] + dy * tileSize, b.eye[2]];
-            const gw = splitOut(mergeGroups(cells, e2, mergeOpts), blendAll);
+            const gw = splitOut(mergeGroups(pool, e2, mergeOpts), blendAll);
             for (const x of gw.groups) {
               if (x.length < 2 || reqParts.length >= 32) continue;
-              const cs = x.map((w) => cells[w]);
+              const cs = x.map((w) => pool[w]);
               if (!cs.some((c) => Math.hypot(c.x - b.eye[0], c.y - b.eye[1]) < reach)) continue;
               const parts = partsOf(cs), sig = sigOf(parts);
               if (seen.has(sig) || mergeCache.has(sig)) continue;
@@ -3032,7 +3102,7 @@ function drawFrame() {
             gl.bindBuffer(gl.ARRAY_BUFFER, mergeBuf);
             gl.bufferData(gl.ARRAY_BUFFER, stream, gl.DYNAMIC_DRAW);
             gl.vertexAttribIPointer(aIndex, 1, gl.UNSIGNED_INT, 0, 0);
-            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, stream.length);
+            drawSplats(stream.length, groupParts[gi].some((e) => e.c.wet));
             drawnSplats += stream.length; drawCalls++;
             lodCounts[0] += groups[gi].length;
             continue;
@@ -3260,7 +3330,7 @@ function drawFrame() {
       console.warn(`tile order: ${orderStats.cycles} cycle(s) broken by depth `
                  + `key - relief has tilted boundary planes into disagreement`);
     }
-    if (ui.resn) ui.resn.textContent = `${Math.round((autoQuality ? renderScale : 1) * 100)}%`;
+    if (ui.resn) ui.resn.textContent = `${Math.round((autoQuality ? quality.scale : 1) * 100)}%`;
     updateCard(viewerState());
     reportSortError();
     frames = 0; fpsTime = now;
@@ -3774,13 +3844,13 @@ on('lodcolours', 'change', (e) => {
 on('lodbase', 'input', (e) => {
   lodBaseUser = lodBase = +e.target.value;
   ui.lodbasen.textContent = `${lodBase} tiles`;
-  qualityTick = -1500;          // a hand on the slider gets a moment first
+  quality.tick = -1500;          // a hand on the slider gets a moment first
 });
 on('autoquality', 'change', (e) => {
   autoQuality = e.target.checked;
   if (!autoQuality) {
     lodBase = lodBaseUser;
-    renderScale = 1;
+    quality.reset();
     ui.lodbasen.textContent = `${lodBase} tiles`;
   }
 });
@@ -4096,7 +4166,7 @@ on('captureboth', 'click', () => {
 });
 
 const params = new URLSearchParams(location.search);
-// ?demo plays the one-minute demo (film.js), starting on the river.
+// ?demo plays the 90-second demo (film.js), starting on the river.
 // &slow=N plays it, and the water's flow, N times slower.
 const wantFilm = params.has('demo');
 const TIME_SCALE = 1 / Math.max(1, +params.get('slow') || 1);
@@ -4599,6 +4669,30 @@ const film = wantFilm ? createFilm({
   // stretching it: the relief scale stays where it is.
   holdReliefScale: () => { reliefScaleTouched = true; },
   waterAlong,
+  // Other land under the same tiles; made ahead, it comes from the cache.
+  useTerrain: useGeneratedField,
+  makeAhead: (list) => list.reduce((p, q) => p.then(() => generatedField({ profile: q.gen, seed: q.seed, size: q.size })), Promise.resolve()).catch(() => {}),
+  // What the film's marks (film-marks.js) are drawn from: the camera, and
+  // the world as the viewer itself holds it.
+  view: () => {
+    const r = canvas.getBoundingClientRect();
+    return { b: cam.basis(), fov: cam.fov, x: r.left, y: r.top, w: r.width, h: r.height };
+  },
+  cells: () => cells,
+  depthAt: waterDepthAt,
+  // What placed the gravel, per tile: height over the nearest water and
+  // distance to it, as barZone measured them, with its two falloffs.
+  barMaps: () => {
+    if (!field || !field.barParts || !riverRule) return null;
+    const read = (v) => cells.map((q) => field._bilinear(v, q.x, q.y));
+    return { above: read(field.barParts.above), away: read(field.barParts.away), ...barFalloff(riverWidth) };
+  },
+  splatsAt: (x, y) => {
+    const c = cells.reduce((s, q) => (Math.hypot(q.x - x, q.y - y) < Math.hypot(s.x - x, s.y - y) ? q : s));
+    return patches[c.patch].levels[0][1] + (c.centre >= 0 && centres ? centres[c.centre].levels[0][1] : 0);
+  },
+  riseNow: () => (riseCircle[3] > 0 ? Array.from(riseCircle) : null),
+  setting: (id) => +$(id).value,
   setFlowClock: (s) => { flowClock = s; },
   // What the film's tables draw: the rule's maps and decision for this
   // world, and the tileset's tiles as the far-field atlas shows them.
@@ -4779,11 +4873,16 @@ async function useGeneratedField(profile, seed, size) {
   }
 }
 
-/** Make a height field the ground under the tiles, however it arrived. */
-function adoptField(f) {
-  field = f;
-
-  // R32F with NEAREST: the shader does its own bilinear (see fieldAt).
+/** What the shaders' groundAt() reads: per field texel the height, the detail
+ *  mask and the river's cut. RGBA32F with NEAREST, since the shader does its
+ *  own bilinear, as heightfield.js does. */
+function uploadGround() {
+  const n = field.w * field.h, px = new Float32Array(4 * n);
+  for (let i = 0; i < n; i++) {
+    px[4 * i] = field.z[i];
+    px[4 * i + 1] = field.mask ? field.mask[i] : 1;
+    px[4 * i + 2] = field.carve ? field.carve[i] : 0;
+  }
   if (!fieldTex) fieldTex = gl.createTexture();
   gl.activeTexture(gl.TEXTURE3);
   gl.bindTexture(gl.TEXTURE_2D, fieldTex);
@@ -4792,10 +4891,14 @@ function adoptField(f) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, f.w, f.h, 0, gl.RED, gl.FLOAT,
-                f.z);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, field.w, field.h, 0, gl.RGBA, gl.FLOAT, px);
+}
 
-  // Openness (r), the detail mask (g) and the drainage base (b: the height
+/** Make a height field the ground under the tiles, however it arrived. */
+function adoptField(f) {
+  field = f;
+
+  // Openness (r) and the drainage base (b: the height
   // of the channel each sample drains to, for the valley mist), once per field.
   if (!openTex) openTex = gl.createTexture();
   gl.activeTexture(gl.TEXTURE4);
@@ -4810,11 +4913,13 @@ function adoptField(f) {
   if (f.w === f.h) {
     try { base = drainBase(f.z, f.w); } catch (e) { console.warn('no drainage base:', e); }
   }
+  uploadGround();
+  gl.activeTexture(gl.TEXTURE4);
   let zmin = Infinity;
   for (const v of f.z) if (v < zmin) zmin = v;
   const rgb = new Float32Array(f.w * f.h * 3);
   for (let i = 0; i < f.w * f.h; i++) {
-    rgb[3 * i] = open[i]; rgb[3 * i + 1] = f.mask[i];
+    rgb[3 * i] = open[i];
     rgb[3 * i + 2] = base ? base[i] : zmin;
   }
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB32F, f.w, f.h, 0, gl.RGB, gl.FLOAT, rgb);
@@ -4899,6 +5004,8 @@ function viewerState() {
     names: materialNames(), colours: classColours, counts: tileClassCounts,
     ruleOn: classOn && classCount > 1,
     collects: tileClassFor(0), exposed: tileClassFor(classCount - 1),
+    // Along a river drawn as water the roles are its own: the bar and the banks.
+    bar: riverRule && classCount === 2 && field && field.barZone ? barClass ?? tileClassFor(0) : null,
     tiles: patches.length - (variantOf ? variantOf.filter(b => b >= 0).length : 0),
     tileSize, world: gridN * tileSize,
     river: waterOn && field && field.carve ? riverWidth : 0,

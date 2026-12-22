@@ -15,7 +15,7 @@
 // Chrome 123 / Safari 17.2 / Firefox 138. Node cannot fetch file: URLs, so
 // the tests read it from disk.
 import { fillDepressions } from './terrain.js';
-const RULE = await loadRule(new URL('./rule.json', import.meta.url));
+export const RULE = await loadRule(new URL('./rule.json', import.meta.url));
 // The river's settings, for the viewer's channel and water.
 export const RIVER = RULE.river;
 
@@ -480,6 +480,39 @@ export function riverChannel(z, n, o) {
     out[4 * c + 3] = sw[c] > 1e-6 ? sy[c] / sw[c] : 0;
   }
   return out;
+}
+
+/** Metres over which the water surface comes down to the ground at the
+ *  channel's rim. */
+export const SHORE = 0.5;
+/** riverChannel's result `r` with its water level lowered to the ground
+ *  along the rim, over SHORE metres, in place. The level ends at the rim;
+ *  where the ground there lies below it, the splats drawn on the level
+ *  stopped in the air and the sky showed under their edge. The level is
+ *  only ever lowered, and never below the ground. */
+export function shoreLevel(r, z, n, { cellM, metresPerZ }) {
+  const d = new Float32Array(n * n);     // cells to the nearest dry cell
+  for (let c = 0; c < n * n; c++) d[c] = r[4 * c + 1] > NO_WATER / 2 ? Infinity : 0;
+  const take = (c, i, j, step) => {
+    if (i >= 0 && j >= 0 && i < n && j < n) d[c] = Math.min(d[c], d[j * n + i] + step);
+  };
+  for (const s of [1, -1]) {
+    for (let k = 0; k < n * n; k++) {
+      const c = s > 0 ? k : n * n - 1 - k, i = c % n, j = (c - i) / n;
+      if (!d[c]) continue;
+      take(c, i - s, j, 1);
+      take(c, i, j - s, 1);
+      take(c, i - s, j - s, Math.SQRT2);
+      take(c, i + s, j - s, Math.SQRT2);
+    }
+  }
+  for (let c = 0; c < n * n; c++) {
+    const u = (d[c] - 1) * cellM / SHORE;
+    if (!d[c] || u >= 1) continue;
+    const ground = metresPerZ * (z[c] - 0.5) + r[4 * c], L = r[4 * c + 1];
+    if (L > ground) r[4 * c + 1] = ground + (L - ground) * u * u * (3 - 2 * u);
+  }
+  return r;
 }
 
 /** Mean over a (2r+1) square, clipped at the edges, separable. */

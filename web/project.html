@@ -58,8 +58,9 @@
         A few square metres of real ground, captured as Gaussian splats, laid over kilometres of terrain,
         each material where the land and its rivers put it.
       </h2>
-      <p class="note">One minute, recorded from the viewer in one take: both worlds, from drone photos to
-      tiles, terrain, the rule and water, then the viewer's own settings and debug views.</p>
+      <p class="note">A minute and a half, rendered frame by frame from the viewer: from drone photos to tiles, what
+      places each material and by which formula, the same tiles on new land from new seeds, a second capture by the
+      same steps, and the ground as a walker's ground.</p>
     </div>
   </div>
 </section>
@@ -71,7 +72,7 @@
       <div class="column is-four-fifths">
         <h2 class="title is-3">Live demo</h2>
         <div class="content has-text-justified">
-          <p>The viewer runs in the browser with no installation. Load it here, or play the same one-minute
+          <p>The viewer runs in the browser with no installation. Load it here, or play the same 90-second
           demo live at full screen.</p>
         </div>
       </div>
@@ -151,7 +152,7 @@
         <div class="content has-text-justified">
           <h3 class="title is-4">Capture to tiles</h3>
           <p>Drone photos are posed with COLMAP and a block of ground is trained with gsplat, then levelled and
-          set in metres. The export finds the capture's materials and its cleanest patches of each, checks
+          set in metres (the desert was posed in RealityScan and trained in Brush). The export finds the capture's materials and its cleanest patches of each, checks
           every candidate for see-through holes and haze, and builds Wang tiles from them with min-cut seams.
           A tile keeps only a frame along its edges; each cell's middle is a centre drawn and turned in the
           viewer from a pool of the material's own ground, so the same tile is never repeated whole. Every
@@ -236,8 +237,8 @@
         <div class="content has-text-justified">
           <ul>
             <li>Lighting is baked into a capture: no relighting, no time of day.</li>
-            <li>A drone capture at 3 to 4 mm per pixel holds up to about a metre away; grass that moves in the
-            wind between photos stays soft.</li>
+            <li>A capture holds up to a distance set by the detail it was trained at: about 1.6 m for the gravel,
+            3.6 m for the grass, 6 m for the desert. Grass that moves in the wind between photos stays soft.</li>
             <li>The material rule's one test against survey data could not decide: the plot is a single slope.</li>
             <li>Water is shading on the splats and a level surface, not simulated.</li>
           </ul>
@@ -273,14 +274,14 @@
       <div class="column is-four-fifths">
         <h2 class="title is-3">References</h2>
         <div class="content has-text-left references">
-          <p>Zeng, Ma, Sander. Gaussian Splatting Wang Tiles. SIGGRAPH Asia 2025.</p>
+          <p>Zeng, Ma, Sander. GSWT: Gaussian Splatting Wang Tiles. SIGGRAPH Asia 2025.</p>
           <p>Kerbl, Kopanas, Leimkühler, Drettakis. 3D Gaussian Splatting for Real-Time Radiance Field Rendering. SIGGRAPH 2023.</p>
           <p>Cohen, Shade, Hiller, Deussen. Wang Tiles for Image and Texture Generation. SIGGRAPH 2003.</p>
           <p>Kwatra, Schödl, Essa, Turk, Bobick. Graphcut Textures. SIGGRAPH 2003.</p>
           <p>Heitz, Neyret. High-Performance By-Example Noise using a Histogram-Preserving Blending Operator. HPG 2018.</p>
           <p>Braun, Willett. A very efficient O(n), implicit and parallel method to solve the stream power equation. Geomorphology 2013.</p>
           <p>Leopold, Maddock. The Hydraulic Geometry of Stream Channels. USGS 1953. Leopold, Wolman. River Meanders. GSA Bulletin 1960.</p>
-          <p>Mair et al. Grain size of fluvial gravel bars from close-range UAV imagery. Earth Surface Dynamics 2022.</p>
+          <p>Mair et al. Grain size of fluvial gravel bars from close-range UAV imagery - uncertainty in segmentation-based data. Earth Surface Dynamics 2022.</p>
         </div>
       </div>
     </div>

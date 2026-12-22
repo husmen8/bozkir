@@ -13,7 +13,9 @@ import {
   SPOT_SHARP, spotSharpness,
 } from '../web/frames.js';
 import { readFileSync, existsSync } from 'node:fs';
-import { monotone, smooth, SHOTS, EVENTS, CARDS, PHOTOS, END } from '../web/film.js';
+import { monotone, smooth, SHOTS, EVENTS, CARDS, END } from '../web/film.js';
+import { MARKS, scoreText, barFalloff } from '../web/film-marks.js';
+import { Quality } from '../web/quality.js';
 import {
   boundarySign, constraints, drawOrder, violations,
 } from '../web/order.js';
@@ -21,7 +23,7 @@ import { readZip, pickTileset, describe, writeZip } from '../web/tileset.js';
 import { unpack, COMPACT_STRIDE } from '../web/splat.js';
 import { HeightField, openness } from '../web/heightfield.js';
 import { report } from '../web/benchmark.js';
-import { classify, cueWeights, flow, sampleGrid, slope, tpi, wanderField, waterMap, riverChannel, NO_WATER, RIVER } from '../web/landform.js';
+import { classify, cueWeights, flow, sampleGrid, slope, tpi, wanderField, waterMap, riverChannel, shoreLevel, SHORE, NO_WATER, RIVER, RULE } from '../web/landform.js';
 import { generate as generateTerrain, GROUPS as TERRAIN_GROUPS, PROFILES as TERRAIN_PROFILES } from '../web/terrain.js';
 import {
   SLOT_BITS, MAX_GROUP, INDEX_BITS, INDEX_MASK,
@@ -113,6 +115,38 @@ test('a river channel only lowers the ground, is about as wide as asked, and as 
   runs.sort((a, b) => a - b);
   const mid = runs[runs.length >> 1];
   ok(mid > 0.5 * W && mid < 1.6 * W, `median wet run ${mid.toFixed(1)} m for a ${W} m river`);
+});
+
+test('the drawn water meets the ground at the rim and keeps its level inside', () => {
+  const n = 256, extent = 36, mz = 3.6, cellM = extent / (n - 1);
+  const z = generateTerrain({ size: n, seed: 6, profile: 'valley' }).z;
+  const was = riverChannel(z, n, { cellM, metresPerZ: mz, width: 6 });
+  const r = shoreLevel(was.slice(), z, n, { cellM, metresPerZ: mz });
+  const ground = (c) => mz * (z[c] - 0.5) + was[4 * c];
+  const dry = (c) => was[4 * c + 1] <= NO_WATER / 2;
+  const reach = Math.ceil(1.1 * SHORE / cellM) + 2;
+  let rim = 0, stepWas = 0, step = 0, moved = 0, inside = 0;
+  for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
+    const c = j * n + i;
+    for (const k of [0, 2, 3]) if (r[4 * c + k] !== was[4 * c + k]) moved++;
+    if (dry(c)) { if (r[4 * c + 1] !== was[4 * c + 1]) moved++; continue; }
+    ok(r[4 * c + 1] <= was[4 * c + 1] + 1e-6, 'level never raised');
+    ok(r[4 * c + 1] >= Math.min(ground(c), was[4 * c + 1]) - 1e-5, 'level never below the ground');
+    if ([c - 1, c + 1, c - n, c + n].some(dry)) {
+      rim++;
+      stepWas = Math.max(stepWas, was[4 * c + 1] - ground(c));
+      step = Math.max(step, r[4 * c + 1] - ground(c));
+    }
+    let near = false;
+    for (let y = Math.max(0, j - reach); y <= Math.min(n - 1, j + reach) && !near; y++)
+      for (let x = Math.max(0, i - reach); x <= Math.min(n - 1, i + reach); x++)
+        if (dry(y * n + x)) { near = true; break; }
+    if (!near) { inside++; if (r[4 * c + 1] !== was[4 * c + 1]) moved++; }
+  }
+  ok(rim > 100 && inside > 100, `${rim} rim cells, ${inside} inside`);
+  ok(stepWas > 0.05, `the test river has a step at its rim (${stepWas.toFixed(3)} m)`);
+  ok(step < 1e-4, `step left at the rim ${step.toFixed(4)} m`);
+  eq(moved, 0, 'values changed away from the rim');
 });
 
 test('the water map draws only the largest river systems, each in one piece', () => {
@@ -1394,6 +1428,48 @@ test('every preset names real controls, with values they accept', () => {
   }
 });
 
+// A graphics card in three numbers: fixed cost, cost of the pixels at full
+// resolution, cost per tile of detail distance (ms).
+function settle([fixed, pixels, detail], seconds = 30, user = 6, extra = () => 0) {
+  const q = new Quality();
+  let base = user, low = 1, blurred = 0, moves = 0, late = 0;
+  for (let t = 0; t < seconds * 1000;) {
+    const dt = Math.max(16.7, fixed + pixels * q.scale ** 2 + detail * base + extra(t)), was = [q.scale, base];
+    base = q.step(dt, base, user).base;
+    t += dt;
+    low = Math.min(low, q.scale);
+    if (q.scale < 0.99) blurred += dt / 1000;
+    if (was[0] !== q.scale || was[1] !== base) { moves++; if (t > 0.6 * seconds * 1000) late++; }
+  }
+  return { q, base, low, blurred, moves, late, ms: fixed + pixels * q.scale ** 2 + detail * base };
+}
+test('auto quality keeps the picture sharp when pixels are not what costs', () => {
+  const r = settle([12, 4, 6]);              // 52 ms, a twelfth of it pixels
+  ok(r.q.scale === 1, `ends at scale ${r.q.scale}`);
+  ok(r.blurred < 2 && r.low >= 0.79, `blurred for ${r.blurred.toFixed(1)} s, down to ${r.low}`);
+  ok(r.base < 6 && r.ms < 35, `detail ${r.base}, ${r.ms.toFixed(1)} ms`);
+});
+test('auto quality lowers the resolution when pixels are what costs', () => {
+  const r = settle([4, 60, 0.5]);
+  ok(r.q.scale < 0.8 && r.ms < 36, `scale ${r.q.scale.toFixed(2)}, ${r.ms.toFixed(1)} ms`);
+  eq(r.base, 6, 'detail given up as well');
+});
+test('auto quality is not fooled by a load that ends while it measures', () => {
+  // 60 ms more at first, gone within two seconds: any cut seems to pay then.
+  const r = settle([12, 4, 6], 30, 6, (t) => Math.max(0, 60 - 0.03 * t));
+  ok(r.q.scale === 1 && r.ms < 35, `scale ${r.q.scale}, ${r.ms.toFixed(1)} ms`);
+});
+test('auto quality leaves a fast card alone and does not hunt on a slow one', () => {
+  const fast = settle([3, 6, 1]);
+  eq(fast.moves, 0); eq(fast.base, 6);
+  for (const card of [[12, 4, 6], [4, 60, 0.5], [10, 20, 4], [18, 8, 2]]) {
+    const r = settle(card, 40);
+    ok(r.late <= 4, `${card}: still moving, ${r.late} times in the last 16 s`);
+  }
+  const hopeless = settle([90, 30, 4]);
+  ok(hopeless.q.scale <= 0.65 && hopeless.base === 3, `gives up too little: ${hopeless.q.scale} ${hopeless.base}`);
+});
+
 test('the demo camera passes its keys, holds on repeats, never overshoots', () => {
   const ts = [0, 1, 2, 3, 4], vs = [0, 10, 10, 30, 31];
   ts.forEach((t, i) => ok(Math.abs(monotone(ts, vs, t) - vs[i]) < 1e-9, `misses key ${i}`));
@@ -1415,6 +1491,17 @@ test('the film camera path smooths without lag or overshoot', () => {
   ok(w.every((x, i) => x >= 0 && x <= 1 && (i === 0 || x >= w[i - 1])), 'not monotone');
   const c = smooth(new Array(9).fill(2.5), 3);
   ok(c.every((x) => Math.abs(x - 2.5) < 1e-12), 'a constant changed');
+});
+
+test('a material\'s formula carries the weights the rule scores with', () => {
+  // At altitude 0.4: the shape terms at 0.6 of their weight, height at 0.4.
+  eq(scoreText('collected', 0.4), '.36 sediment  +  .24 hollow  +  .40 low ground');
+  for (const p of RULE.classes['3']) {
+    const sum = scoreText(p, 0.4).match(/\.\d+/g).reduce((s, v) => s + +v, 0);
+    ok(Math.abs(sum - 1) < 0.011, `${p}: weights add to ${sum}`);
+  }
+  const { depth, reach } = barFalloff(6);
+  ok(Math.abs(depth - 0.3) < 1e-9 && Math.abs(reach - 2.4) < 1e-9, `bar falloffs ${depth} ${reach}`);
 });
 
 test('the demo plan names real presets, controls, tabs and photos', () => {
@@ -1455,12 +1542,10 @@ test('the demo plan names real presets, controls, tabs and photos', () => {
     if (e.hl) control(e.hl);
     if (e.tab) ok(tabs.includes(e.tab), `no sidebar page '${e.tab}' (have ${tabs})`);
     if (e.card) ok(CARDS[e.card], `no card '${e.card}'`);
-    if (e.photos) ok(PHOTOS[e.photos], `no photo set '${e.photos}'`);
-    if (e.table) ok(['tiles', 'rule', 'water'].includes(e.table), `no table '${e.table}'`);
+    for (const k of [...Object.keys(e.mark || {}), ...(e.unmark || [])]) ok(MARKS.includes(k), `no mark '${k}'`);
+    if (e.see) ok(html.includes(`id="${e.see}"`), `nothing in the panel called '${e.see}'`);
+    for (const l of e.mark?.piece?.links || []) ok(existsSync(new URL(`../web/media/demo/${l.img}.jpg`, here)), `no photo ${l.img}`);
   }
-  const names = [...Object.values(PHOTOS).flatMap((p) => [...p.left.photos, ...p.right.photos]),
-                 ...Object.values(CARDS).flatMap((c) => c.photos || [])];
-  for (const n of names) ok(existsSync(new URL(`../web/media/demo/${n}.jpg`, here)), `no photo ${n}`);
 });
 
 test('the terrain window shows every profile exactly once', () => {

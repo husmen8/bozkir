@@ -446,7 +446,8 @@ export function updateCard(s) {
         const rgb = c.map((v) => Math.round(255 * Math.min(1, v))).join(',');
         const share = total && s.counts ? `${Math.round(100 * s.counts[k] / total)}%` : '';
         const role = s.ruleOn && s.names.length > 1
-          ? (k === s.collects ? 'collects' : k === s.exposed ? 'exposed' : '') : '';
+          ? (s.bar != null ? (k === s.bar ? 'river bar' : 'banks')
+            : k === s.collects ? 'collects' : k === s.exposed ? 'exposed' : '') : '';
         html += `<div class="m"><i style="background:rgb(${rgb})"></i>${esc(s.names[k])}`
           + `<b>${share}</b><span class="role">${role}</span></div>`;
       }
