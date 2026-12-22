@@ -1,4 +1,4 @@
-// Render the one-minute demo (web/film.js) to a video, frame by frame: each
+// Render the 90-second demo (web/film.js) to a video, frame by frame: each
 // frame is asked for, drawn and sorted before it is taken, so the video is
 // smooth whatever the GPU manages live. Frames go straight to ffmpeg.
 //
@@ -7,7 +7,8 @@
 //        [--size 1920x1080] [--scale 1.5] [--port 8000] [--browser <path to chrome or brave>]
 //
 // Needs Node 22+, ffmpeg on the PATH and a Chromium browser (Chrome, Edge or
-// Brave). The browser runs headless on the GPU.
+// Brave). The browser runs headless, on the faster GPU of a laptop with two
+// (headless it takes the integrated one, about ten times slower here).
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -44,10 +45,13 @@ const proc = spawn(browser, [
   '--headless=new', `--remote-debugging-port=${CDP}`, `--window-size=${CW},${CH}`,
   `--user-data-dir=${profile}`, '--enable-gpu', '--ignore-gpu-blocklist',
   ...(process.platform === 'win32' ? ['--use-angle=d3d11'] : []),
-  '--no-first-run', '--hide-scrollbars', `--force-device-scale-factor=${scale}`, 'about:blank'],
+  '--force_high_performance_gpu', '--no-first-run', '--hide-scrollbars', `--force-device-scale-factor=${scale}`, 'about:blank'],
   { stdio: 'ignore' });
 let ffmpeg = null;
-const quit = (code) => {
+const quit = async (code) => {
+  // Closed by its own command: killing the process started here can leave
+  // the browser running and drawing.
+  try { await Promise.race([send('Browser.close'), sleep(2000)]); } catch (e) { /* never came up */ }
   try { proc.kill(); } catch (e) { /* gone */ }
   setTimeout(() => { try { rmSync(profile, { recursive: true, force: true }); } catch (e) { /* busy */ } process.exit(code); }, 500);
 };
@@ -59,7 +63,7 @@ for (let i = 0; i < 60 && !target; i++) {
     target = (await (await fetch(`http://127.0.0.1:${CDP}/json/list`)).json()).find((x) => x.type === 'page');
   } catch (e) { /* not up yet */ }
 }
-if (!target) { console.error('the browser did not start'); quit(1); }
+if (!target) { console.error('the browser did not start'); await quit(1); }
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener('open', r));
 let id = 0;
@@ -71,7 +75,7 @@ ws.addEventListener('message', (e) => {
     m.params.exceptionDetails.exception?.description || '');
   if (m.method === 'Runtime.consoleAPICalled') {
     const text = m.params.args.map((a) => a.value ?? a.description).join(' ');
-    if (m.params.type === 'error' || text.startsWith('demo:')) console.log('page:', text);
+    if (m.params.type === 'error' || text.startsWith('demo:') || text.startsWith('GPU:')) console.log('page:', text);
   }
 });
 const send = (method, params = {}) => new Promise((r) => {
@@ -79,6 +83,7 @@ const send = (method, params = {}) => new Promise((r) => {
 });
 const js = async (expr) => (await send('Runtime.evaluate', { expression: expr, returnByValue: true })).result?.result?.value;
 
+process.on('SIGINT', () => quit(1));
 await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: CW, height: CH, deviceScaleFactor: scale, mobile: false });
 await send('Page.navigate', { url: `http://localhost:${port}/index.html?demo&frames=${fps}` });
@@ -87,7 +92,7 @@ for (let i = 0; ; i++) {
   await sleep(500);
   const s = await js('window.bozkirFilm && bozkirFilm.state()');
   if (s === 'ready') break;
-  if (i > 600) { console.error(`the demo did not get ready (state ${s})`); quit(1); }
+  if (i > 600) { console.error(`the demo did not get ready (state ${s})`); await quit(1); }
 }
 
 ffmpeg = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps),
@@ -133,5 +138,4 @@ for (;;) {
 ffmpeg.stdin.end();
 await new Promise((r) => ffmpeg.on('close', r));
 console.log(`${out}: ${frame} frames, ${(frame / fps).toFixed(1)} s, rendered in ${((Date.now() - t0) / 60000).toFixed(1)} min`);
-ws.close();
-quit(0);
+await quit(0);
