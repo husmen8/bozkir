@@ -46,7 +46,7 @@ The pipeline, end to end: a ground capture is trained as Gaussian splats (script
 
 It began from Gaussian Splatting Wang Tiles (Zeng, Ma and Sander), whose idea of tiling splat ground with Wang tiles it keeps. Frames and centre pools, the material rule, the river and its water, and most of the export and renderer are this project's own.
 
-Limits: lighting is baked into a capture; the rule's one test against survey data could not decide (see the material rule); a drone capture holds up to about a metre away and no closer.
+Limits: lighting is baked into a capture; the rule's one test against survey data could not decide (see the material rule); a capture looks sharp only from a distance on (gravel 1.6 m, grass 3.6 m, desert 6 m).
 
 - Zeng, Ma, Sander. Gaussian Splatting Wang Tiles. SIGGRAPH Asia 2025.
 - Desert tiles: OpenDroneMap COPR dataset (Coal Oil Point Reserve; Tobias and Mandel 2009), CC BY-SA 4.0.
@@ -261,7 +261,9 @@ Limits: a top-down atlas differs from grazing views, and a faint colour step can
 <a id="quality"></a>
 ## Auto quality
 
-*Holds about 30 fps: render resolution first (50–100%), level-of-detail distance second.*
+*Holds about 30 fps by render resolution (50–100%) or by level-of-detail distance, whichever helps.*
+
+The first cut in resolution is small and measured. If it did not pay, it is taken back and the detail distance is shortened instead.
 
 Adjusting both at once made the frame rate oscillate between 20 and 45 fps.
 
@@ -342,7 +344,7 @@ Valley mist is cold-air pooling: densest over the channel each spot drains to an
 
 Drone photos go through scripts/tools/groundsplat.py: COLMAP poses, a block of ground cut out where enough photos see it, and gsplat training. The block's ground is found from below, levelled and set in metres.
 
-What a capture can show is set when it is taken: ground seen at 3-4 mm per pixel holds up from about a metre away, and grass that moves in the wind between photos stays soft however long it trains. More splats only add slivers that read as needles up close.
+What a capture can show is set when it is taken: ground trained at 2.3 mm per pixel holds up from about 1.6 m, at 8.5 mm from about 6 m, and grass that moves in the wind between photos stays soft however long it trains. More splats only add slivers that read as needles up close.
 
 - In the code: `scripts/tools/groundsplat.py`, `bozkir/scene.py`
 - See also: [Tilesets](#tileset), [bozkır](#about)

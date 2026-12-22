@@ -11,9 +11,11 @@ the commands and the viewer's options.
 Drone photos (or a walk-around video) go through
 `scripts/tools/groundsplat.py`: COLMAP poses, a block of ground cut out
 where enough photos see it, gsplat training, then the ground found from
-below, levelled and set in metres. What a capture can show is decided when
-it is taken. Ground photographed at 3-4 mm per pixel holds up from about a
-metre away and no closer. Grass that moves in the wind between photos stays
+below, levelled and set in metres. (The desert came another way, posed in
+RealityScan and trained in Brush.) What a capture can show is decided when
+it is taken and by the size its photos are trained at: a 60° view covers
+about 1.45 mm per pixel at one metre, so ground trained at 2.3 mm per pixel
+holds up from about 1.6 m and no closer, and at 8.5 mm from about 6 m. Grass that moves in the wind between photos stays
 soft however long it trains, and more splats only add slivers that read as
 needles up close.
 
@@ -102,9 +104,11 @@ channel. Each point under it is drawn on that surface and coloured by its
 own depth. The bed shows through by a share measured from the fading stone
 contrast in 29 drone photos of the Lütschine, under the milky shallow water
 near the banks and the dark channel water further out, both photographed.
-Stones above the level stay dry, so the waterline follows them. With flow
-on, the ripples move along the river, faster where it is deeper; the
-photo's broad pattern stays where it lies.
+Stones above the level stay dry, so the waterline follows them. Over the last
+half metre before the channel's rim the drawn surface comes down to the
+ground, so it does not end in a step. With flow on, the ripples move along
+the river, faster where it is deeper; the photo's broad pattern stays where
+it lies.
 
 ![the water's layers, measured](../web/media/fig_water.png)
 
@@ -112,8 +116,9 @@ photo's broad pattern stays where it lies.
 material goes low beside the channel (within about a channel depth above
 the water) and within reach of it (about half a river width). That makes
 bars wide on flat floors and thin under steep banks, broken up along the
-river by noise. Its share follows the river and the valley, not the
-capture.
+river by noise. Nothing else decides there: slope, hollows and altitude place
+the materials of the desert, not of the river. Its share follows the river
+and the valley, not the capture.
 
 ![rule off and on in the river world](../web/media/river-rule.jpg)
 
@@ -126,9 +131,10 @@ WebGL2 and plain ES modules:
 - each splat bent over the terrain through the height field's true Jacobian;
 - levels of detail, and a far field that hands distant ground to one mesh
   textured from an atlas of the tiles;
+- the river's surface drawn once per pixel, for every splat under it to read;
 - auto quality holding about 30 fps.
 
-A world of 256 × 256 tiles (about 380 m of ground) stays above 30 fps on a
+A world of 256 × 256 tiles (about 380 m of ground) holds about 30 fps on a
 laptop GPU.
 
 ## Results
@@ -260,7 +266,18 @@ normalising it thins material on slopes by exactly `sqrt(1+|∇h|²)`.
 **Scaling** (GTX 1650 Ti): 60 fps to grid 40 (1,600 tiles, 5.5M splats),
 30 fps at 48; draw calls are the ceiling (906 at grid 48), not splat count.
 With the far field and auto quality, grid 256 × 256 (about 380 m of
-ground) stays above 30 fps.
+ground) settles at about 35 fps, full resolution, merging on (1280 × 720
+window, orbiting). Merging looks only at the cells near enough to be drawn as
+splats: over the whole grid it took 0.3 s a frame.
+
+**Where a frame goes.** GPU time over six fixed views of the river world
+(1280 × 720 window, everything on, full resolution), GTX 1650 Ti: 52 ms, of
+which half was the water's texture, worked out again by each of the some
+twenty splats over a pixel. Drawn once per pixel first, with splats out of
+sight dropped before their slope and covariance are worked out, the ground's
+maps packed into one read, and a triangle round each splat instead of a quad:
+27 ms. The desert went from 23.5 to 17.5 ms. Resolution hardly mattered (the
+time is in the vertices), which is why auto quality measures its first cut.
 
 **Erosion.** Stream power carves where droplet erosion only smoothed:
 channel network 11.7% → 33.9% of cells, height-drainage correlation
@@ -315,9 +332,11 @@ LOD with cross-fade. Beyond that:
   (Kerbl et al. 2024) because the limit here is draw calls, not splat
   count. Opaque, colour matched per tile to the splats, detail fading to
   the tile mean with distance, handed over by a dithered screen door.
-- **Auto quality.** About 30 fps the way games do it: render resolution
-  first (50-100%), level-of-detail distance only as a slow second lever -
-  moving both at once made them chase each other between 20 and 45 fps.
+- **Auto quality.** About 30 fps with two levers, render resolution
+  (50-100%) and level-of-detail distance. The first cut in resolution is
+  small and its effect is measured; if it did not pay it is taken back and
+  the detail distance is shortened instead. One lever at a time: moving
+  both at once made them chase each other between 20 and 45 fps.
 - **Detail relief.** Ridged noise at tile scale, identical in the splats,
   the far field and the camera, masked to steep slopes and convex crests.
 - **Ground shading** only darkens where the terrain would (a hollow sees
@@ -336,7 +355,7 @@ relighting. Where bozkır stands on each:
 | objection | bozkır's answer | what remains |
 |---|---|---|
 | no collision | the ground is a height field, so the collider is the terrain itself - the "render the splats, collide with a hidden mesh" pattern engine users recommend | the tiles' own micro-relief is not in the collider |
-| huge files | a kilometre-scale world from a 19.5 MB tileset (three materials: 54 tiles, 27 centres, 0.6M splats across all levels of detail) | the source capture is still large |
+| huge files | a kilometre-scale world from a 19.5 MB tileset (three materials: 54 tiles, 25 centres, 0.6M splats across all levels of detail) | the source capture is still large |
 | seams when splitting big scenes | Wang tiles are seamless by construction; the far field hands over by dithering | a faint colour step at the hand-over |
 | cannot be edited | layout, materials and terrain are procedural: rules, presets and sliders | the captured micro-geometry itself is not editable |
 | no relighting | not solved: lighting is baked, ground shading only darkens | a sunny capture repeats its shadows |
@@ -352,8 +371,9 @@ GPU with no training.
 ## Limitations
 
 - Lighting is baked into the capture: no relighting, no time of day.
-- A drone capture at 3-4 mm per pixel holds up to about a metre away;
-  grass that moves in the wind between photos stays soft.
+- A capture holds up to a distance set by the detail it was trained at:
+  about 1.6 m for the gravel, 3.6 m for the grass, 6 m for the desert.
+  Grass that moves in the wind between photos stays soft.
 - Water is a level surface over shaded splats, not a simulation; seen very
   low, shallow water reads as an even pale sheet. Rivers follow the
   terrain's drainage, so a small world may only hold pieces of one.

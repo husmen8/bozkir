@@ -6,13 +6,13 @@
   <a href="https://husmen8.github.io/bozkir/?demo"><img alt="Live demo" src="https://img.shields.io/badge/-%E2%96%B6%20Live%20demo-2563eb?style=for-the-badge"></a>
   <a href="https://husmen8.github.io/bozkir/project.html"><img alt="Project page" src="https://img.shields.io/badge/-Project%20page-1e293b?style=for-the-badge"></a>
   <a href="https://husmen8.github.io/bozkir/?scene=river"><img alt="Full viewer" src="https://img.shields.io/badge/-Full%20viewer-1e293b?style=for-the-badge"></a>
-  <a href="web/media/demo.mp4"><img alt="1-minute video" src="https://img.shields.io/badge/-1--minute%20video-1e293b?style=for-the-badge"></a>
+  <a href="web/media/demo.mp4"><img alt="90-second video" src="https://img.shields.io/badge/-90--second%20video-1e293b?style=for-the-badge"></a>
 </p>
 
 <p align="center">
-  <a href="web/media/demo.mp4"><img src="web/media/demo-preview.webp" alt="nine seconds of the demo: a capture cut into tiles, gravel placed along the river, and the rule's decision in the desert"></a>
+  <a href="web/media/demo.mp4"><img src="web/media/demo-preview.webp" alt="nine seconds of the demo: drone photos flown back to where they were taken, tiles joined by their edge colours, and the same tiles on two seeds"></a>
   <br>
-  <sub>Nine seconds from the 1-minute video, recorded from the viewer: a capture cut into tiles, gravel placed along the river, and the rule's decision in the desert.</sub>
+  <sub>Nine seconds from the 90-second video, rendered frame by frame from the viewer: drone photos flown back to where they were taken, tiles joined by their edge colours, and the same tiles on two seeds.</sub>
 </p>
 
 Every pebble and blade of grass here comes from real drone photos, captured
@@ -22,7 +22,7 @@ belongs: gravel along the rivers, grass on the banks, scrub in the hollows.
 Then it cuts rivers into the land and fills them with water taken from the
 same photos.
 
-No painting, no tiling grid, no game engine. It runs in a web page on a
+No painting, no game engine. It runs in a web page on a
 laptop.
 
 ![from a capture to a world, in four steps](web/media/river-steps.jpg)
@@ -63,7 +63,7 @@ pip install -r requirements.txt          # Python 3.10+
 python scripts/serve.py                  # then open http://localhost:8000
 ```
 
-- `?demo`: the one-minute demo of both worlds, playing itself.
+- `?demo`: the 90-second demo of both worlds, playing itself.
 - `?scene=river`: the river world with every setting.
 - No parameter: the desert.
 
@@ -87,7 +87,8 @@ Same pipeline, two very different captures.
 | Ground from          | Lütschine gravel bar, Switzerland, and Uruguayan grassland | Coal Oil Point dunes, California (OpenDroneMap COPR) |
 | Materials            | grass, gravel, and water from the same photos      | scrub, darker sand, pale sand               |
 | Photo detail         | gravel about 1.6 mm per pixel, grass 3.6 mm        | 3.45 mm per pixel                           |
-| Looks sharp from     | gravel about 1 m, grass about 2.5 m                | about 2.3 m                                 |
+| Trained at           | gravel about 2.3 mm per pixel, grass 5.3 mm        | 8.5 mm per pixel                            |
+| Looks sharp from     | gravel about 1.6 m, grass about 3.6 m              | about 6 m                                   |
 | Tiles                | 36 tiles, 13 centre pieces                         | 54 tiles, 25 centre pieces                  |
 | Download             | 30 MB                                              | 19 MB                                       |
 | Terrain              | generated valley, river cut in at 6 m wide         | generated, eroded desert hills              |
@@ -112,15 +113,18 @@ square is 1.5 m of real ground.*
 The rule reads what a geologist would look at: height, slope, whether a spot
 is a hollow or a ridge, and where erosion left sediment. Each tile gets the
 material that fits best, with grey where the margin is thin. In the river
-world, water depth and the distance to the bank come first: gravel bars form
-low beside the channel, grass climbs the banks.
+world the river alone decides: gravel goes where the ground is low over the
+water and close to it, grass everywhere else.
 
 ## Good to know
 
 - Light is baked into the scan, so there's no time of day or relighting.
   Overcast scans work best.
-- A drone scan looks sharp from about a metre away. Walk closer and grass
-  goes soft.
+- A drone scan has a nearest distance it looks sharp from (the table above).
+  Walk closer and it goes soft, grass first.
+- Which material suits which landform was chosen by hand. The one test of
+  that choice against a real survey, a single slope, could not decide
+  whether it is right ([details](docs/details.md#results)).
 - The water is drawn, not simulated: no splashes or waves.
 
 ## Where it came from
@@ -158,8 +162,8 @@ scripts/   command-line tools: build, export_wang, decals, bake_atlas,
 web/       the viewer: viewer, ui, style.css, shaders, gl, splat, camera,
            frames, decals, sort-worker, order, merge, grid, landform +
            rule.json (the rule and the river), terrain + terrain-worker,
-           heightfield, tileset, starter, capture, benchmark, film (the
-           demo); views.json
+           heightfield, tileset, starter, capture, benchmark, quality, film
+           and film-marks (the demo); views.json
            (presets and stories), info.json (the ⓘ notes),
            tilesets.json; project.html, project.css and media/ (the project page, its
            figures, the demo's photos, its video and a short preview)
@@ -184,15 +188,18 @@ docs/      usage, viewer guide, terrain sources, figures
   and the water tiles (`web/data/water*.png`, made by
   `scripts/water_texture.py`) are derived from them; the river's terrain is
   generated and its channel cut in the viewer.
-- `web/media/demo/`: nine of those drone photos, downsized, for the demo,
+- `web/media/demo/`: drone photos of the three captures, downsized, and the
+  gravel flight's solved camera positions and first 3D points, for the demo,
   under their datasets' licences.
+- Training: the river's captures with COLMAP and gsplat, the desert's with
+  RealityScan and Brush.
 - Python: NumPy, SciPy, plyfile, Pillow, Matplotlib.
 - Viewer: WebGL2 and plain ES modules, no third-party code. Tilesets use
   antimatter15's `.splat` layout, so they open in other `.splat` viewers.
 
 ## References
 
-Zeng, Ma, Sander. *Gaussian Splatting Wang Tiles.* SIGGRAPH Asia 2025.
+Zeng, Ma, Sander. *GSWT: Gaussian Splatting Wang Tiles.* SIGGRAPH Asia 2025.
 
 Zeng, Ma, Sander. *Hybrid Gaussian Wang Tiles for Class-aware Authoring and
 Rendering.* SIGGRAPH 2026.
@@ -206,6 +213,11 @@ SIGGRAPH 2024.
 
 Radl, Steiner, Parger, Weinrauch, Kerbl, Steinberger. *StopThePop: Sorted
 Gaussian Splatting for View-Consistent Real-time Rendering.* SIGGRAPH 2024.
+
+Schönberger, Frahm. *Structure-from-Motion Revisited* (COLMAP). CVPR 2016.
+
+Ye, Li, Kerr, Turkulainen, et al. *gsplat: An Open-Source Library for
+Gaussian Splatting.* arXiv 2409.06765, 2024.
 
 Cohen, Shade, Hiller, Deussen. *Wang Tiles for Image and Texture
 Generation.* SIGGRAPH 2003.
@@ -230,6 +242,10 @@ Example-based Synthesis of Procedural Virtual Worlds.* SIGGRAPH 2015.
 
 Weiss. *Topographic Position and Landforms Analysis.* ESRI User Conference,
 2001.
+
+Rennó, Nobre, Cuartas, Soares, Hodnett, Tomasella, Waterloo. *HAND, a new
+terrain descriptor using SRTM-DEM: Mapping terra-firme rainforest
+environments in Amazonia.* Remote Sensing of Environment 2008.
 
 Braun, Willett. *A very efficient O(n), implicit and parallel method to
 solve the stream power equation governing fluvial incision and landscape
@@ -256,8 +272,8 @@ Vlachos. *Water Flow in Portal 2.* SIGGRAPH 2010 Advances in Real-Time
 Rendering course.
 
 Mair, Do Prado, Garefalakis, Lechmann, Whittaker, Schlunegger. *Grain size
-of fluvial gravel bars from close-range UAV imagery.* Earth Surface
-Dynamics 2022.
+of fluvial gravel bars from close-range UAV imagery - uncertainty in
+segmentation-based data.* Earth Surface Dynamics 2022.
 
 Barnes, Lehman, Mulla. *Priority-Flood: An optimal depression-filling and
 watershed-labeling algorithm for digital elevation models.* Computers &

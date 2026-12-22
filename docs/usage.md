@@ -20,7 +20,7 @@ URL options:
 | option | effect |
 |---|---|
 | `?scene=desert` / `?scene=river` / `?scene=starter` | which tileset; the river opens on its own valley, view and story |
-| `?demo` | the one-minute demo of both worlds (`web/film.js`), after which the viewer is the visitor's; `&rec` waits on the title card for Space, for starting a screen recording first (F11 for full screen, Esc stops); `&slow=4` plays it four times slower; `&frames=30` waits to be rendered frame by frame by `node scripts/record_demo.mjs`, which writes `web/media/demo.mp4` (ffmpeg and a Chromium browser needed; smooth on any GPU) |
+| `?demo` | the 90-second demo of both worlds (`web/film.js`), after which the viewer is the visitor's; `&rec` waits on the title card for Space, for starting a screen recording first (F11 for full screen, Esc stops); `&slow=4` plays it four times slower; `&frames=30` waits to be rendered frame by frame by `node scripts/record_demo.mjs`, which writes `web/media/demo.mp4` (ffmpeg and a Chromium browser needed; smooth on any GPU) |
 | `?gen=canyon&seed=3&size=256` | generate this terrain in the browser |
 | `?height=<name>` | a height field from `web/data` under the current tiles |
 | `?preset=readme` | apply a named preset from `web/views.json` |
